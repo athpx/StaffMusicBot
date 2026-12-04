@@ -1,0 +1,41 @@
+{
+  "name": "staff-music-bot",
+  "version": "1.0.0",
+  "description": "All-in-One Discord Staff Moderation, Auto-Mod, Tickets, Community, Audit Logs & Music Bot",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "author": "Athip Pijarana (@athpx)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/athpx/StaffMusicBot.git"
+  },
+  "homepage": "https://github.com/athpx/StaffMusicBot#readme",
+  "bugs": {
+    "url": "https://github.com/athpx/StaffMusicBot/issues"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js",
+    "setup": "node scripts/setup-ytdlp.js",
+    "test": "node --test tests/verify.test.js"
+  },
+  "keywords": [
+    "discord",
+    "discord.js",
+    "moderation",
+    "automod",
+    "tickets",
+    "music-bot",
+    "yt-dlp",
+    "sqlite"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "opusscript": "^0.1.1",
+    "tweetnacl": "^1.0.3",
+    "yt-search": "^2.13.1"
+  }
+}
