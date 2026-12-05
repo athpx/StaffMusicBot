@@ -5,8 +5,9 @@ const config = require('./config');
 const { getDb } = require('./database/db');
 const { loadAllCommands } = require('./deploy-commands');
 const { musicManager } = require('./music/MusicManager');
+const { ensureYtDlp } = require('../scripts/setup-ytdlp');
 
-function main() {
+async function main() {
   if (!config.token) {
     console.error('[startup] Missing DISCORD_TOKEN. Copy .env.example to .env and fill in your bot credentials.');
     process.exit(1);
@@ -70,6 +71,11 @@ function main() {
   process.on('SIGTERM', shutdown);
   process.on('unhandledRejection', (err) => {
     console.error('[process] Unhandled rejection:', err);
+  });
+
+  // Ensure yt-dlp binary is available (auto-downloads on first container boot)
+  await ensureYtDlp().catch((err) => {
+    console.warn('[startup] yt-dlp setup warning:', err.message);
   });
 
   client.login(config.token).catch((err) => {

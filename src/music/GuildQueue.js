@@ -18,6 +18,7 @@ const {
 const config = require('../config');
 const { AUDIO_FILTERS, getFilter } = require('./filters');
 const { extractDirectMedia, spawnYtDlpStream } = require('./ytdlp');
+const { resolveFfmpegBinary } = require('./ffmpeg');
 const { searchYouTube } = require('./resolver');
 const { musicEmbed, errorEmbed, buildProgressBar, truncate } = require('../utils/embeds');
 const { formatTrackTime } = require('../utils/duration');
@@ -222,7 +223,7 @@ class GuildQueue {
         if (filter.ffmpeg) ffmpegArgs.push('-af', filter.ffmpeg);
         ffmpegArgs.push('-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
-        const ffmpegProc = spawn('ffmpeg', ffmpegArgs, {
+        const ffmpegProc = spawn(resolveFfmpegBinary(), ffmpegArgs, {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         });
@@ -244,7 +245,7 @@ class GuildQueue {
     }
     ffmpegArgs.push('-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
-    const ffmpegProc = spawn('ffmpeg', ffmpegArgs, {
+    const ffmpegProc = spawn(resolveFfmpegBinary(), ffmpegArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });

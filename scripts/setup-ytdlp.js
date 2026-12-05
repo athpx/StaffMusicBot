@@ -22,6 +22,12 @@ function getDownloadUrl() {
   if (process.platform === 'darwin') {
     return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos';
   }
+  if (process.platform === 'linux') {
+    if (process.arch === 'arm64') {
+      return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64';
+    }
+    return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+  }
   return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
 }
 
