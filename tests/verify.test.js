@@ -307,10 +307,26 @@ describe('7. Startup & CLI Syntax Checks', () => {
 });
 
 describe('8. Voice Audit Log Executor Detection', () => {
-  it('detects fresh MemberMove, ignores self-switches, and detects incremented aged entries', async () => {
-    const tracker = new VoiceAuditTracker();
+  it('detects fresh MemberMove, ignores pre-startup & unchanged entries, and detects incremented aged entries', async () => {
+    const tracker = new VoiceAuditTracker({ startedAt: 100_000 });
     const modUser = { id: 'mod-1', tag: 'Mod#0001' };
     const guildCache = tracker.getGuildMap(tracker.moveCounts, 'g-voice');
+
+    // 0. Pre-startup entry does not falsely blame a self-switch
+    const preStartup = tracker.matchCountedEntry(
+      guildCache,
+      [
+        {
+          id: 'entry-old',
+          executor: modUser,
+          executorId: 'mod-1',
+          createdTimestamp: 95_000,
+          extra: { channel: { id: 'vc-2' }, count: 1 },
+        },
+      ],
+      { expectedChannelId: 'vc-2', targetUserId: 'user-1', now: 101_000 }
+    );
+    assert.equal(preStartup, null);
 
     // 1. Fresh MemberMove entry to vc-2
     const fresh = tracker.matchCountedEntry(
@@ -377,10 +393,10 @@ describe('8. Voice Audit Log Executor Detection', () => {
     assert.equal(agedIncrement?.id, 'mod-1');
   });
 
-  it('detects MemberDisconnect and MemberUpdate voice mute/deafen executors via guild audit logs', async () => {
-    const tracker = new VoiceAuditTracker();
-    const modUser = { id: 'mod-2', tag: 'Admin#0002' };
+  it('detects MemberDisconnect, MemberUpdate mute/deafen with self-check & retry polling', async () => {
     const now = Date.now();
+    const tracker = new VoiceAuditTracker({ startedAt: now - 5_000 });
+    const modUser = { id: 'mod-2', tag: 'Admin#0002' };
 
     const makeGuild = (entries) => ({
       id: 'g-voice-2',
@@ -391,7 +407,7 @@ describe('8. Voice Audit Log Executor Detection', () => {
     const disconnectExec = await tracker.findDisconnectExecutor(
       makeGuild([{ id: 'disc-1', executor: modUser, executorId: 'mod-2', createdTimestamp: now, extra: { count: 1 } }]),
       'user-1',
-      { delayMs: 0 }
+      { delayMs: 0, retryDelayMs: 0 }
     );
     assert.equal(disconnectExec?.id, 'mod-2');
 
@@ -399,11 +415,11 @@ describe('8. Voice Audit Log Executor Detection', () => {
     const voluntaryLeave = await tracker.findDisconnectExecutor(
       makeGuild([{ id: 'disc-1', executor: modUser, executorId: 'mod-2', createdTimestamp: now, extra: { count: 1 } }]),
       'user-1',
-      { delayMs: 0 }
+      { delayMs: 0, retryDelayMs: 0 }
     );
     assert.equal(voluntaryLeave, null);
 
-    // Server mute via MemberUpdate
+    // Server mute via MemberUpdate (with expectedNewValue=true)
     const muteExec = await tracker.findVoiceModExecutor(
       makeGuild([
         {
@@ -417,8 +433,69 @@ describe('8. Voice Audit Log Executor Detection', () => {
       ]),
       'user-1',
       'mute',
-      { delayMs: 0 }
+      true,
+      { delayMs: 0, retryDelayMs: 0 }
     );
     assert.equal(muteExec?.id, 'mod-2');
+
+    // Self-unmute seconds later must NOT reuse upd-1 or falsely attribute modUser
+    const selfUnmute = await tracker.findVoiceModExecutor(
+      makeGuild([
+        {
+          id: 'upd-2',
+          targetId: 'user-1',
+          executor: { id: 'user-1', tag: 'User#0001' },
+          executorId: 'user-1',
+          createdTimestamp: now + 1000,
+          changes: [{ key: 'mute', old: true, new: false }],
+        },
+        {
+          id: 'upd-1',
+          targetId: 'user-1',
+          executor: modUser,
+          executorId: 'mod-2',
+          createdTimestamp: now,
+          changes: [{ key: 'mute', old: false, new: true }],
+        },
+      ]),
+      'user-1',
+      'mute',
+      false,
+      { delayMs: 0, retryDelayMs: 0 }
+    );
+    assert.equal(selfUnmute, null);
+
+    // Delayed audit log entry appearing on the second poll attempt
+    let pollCalls = 0;
+    const delayedGuild = {
+      id: 'g-voice-retry',
+      members: { me: { permissions: { has: () => true } } },
+      fetchAuditLogs: async () => {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          return { entries: new Map() };
+        }
+        return {
+          entries: new Map([
+            [
+              'move-delayed',
+              {
+                id: 'move-delayed',
+                executor: modUser,
+                executorId: 'mod-2',
+                createdTimestamp: Date.now(),
+                extra: { channel: { id: 'vc-9' }, count: 1 },
+              },
+            ],
+          ]),
+        };
+      },
+    };
+    const delayedMove = await tracker.findMoveExecutor(delayedGuild, 'user-1', 'vc-9', {
+      delayMs: 0,
+      retryDelayMs: 5,
+    });
+    assert.equal(pollCalls, 2);
+    assert.equal(delayedMove?.id, 'mod-2');
   });
 });
