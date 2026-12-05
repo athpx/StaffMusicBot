@@ -6,6 +6,7 @@ const { getDb } = require('./database/db');
 const { loadAllCommands } = require('./deploy-commands');
 const { musicManager } = require('./music/MusicManager');
 const { ensureYtDlp } = require('../scripts/setup-ytdlp');
+const { ensureFfmpeg } = require('./music/ffmpeg');
 
 async function main() {
   if (!config.token) {
@@ -73,9 +74,12 @@ async function main() {
     console.error('[process] Unhandled rejection:', err);
   });
 
-  // Ensure yt-dlp binary is available (auto-downloads on first container boot)
+  // Ensure yt-dlp and ffmpeg binaries are available (auto-downloads on first container boot)
   await ensureYtDlp().catch((err) => {
     console.warn('[startup] yt-dlp setup warning:', err.message);
+  });
+  await ensureFfmpeg().catch((err) => {
+    console.warn('[startup] ffmpeg setup warning:', err.message);
   });
 
   client.login(config.token).catch((err) => {
