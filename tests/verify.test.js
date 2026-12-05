@@ -18,6 +18,7 @@ const { renderHtmlTranscript, renderTextTranscript } = require('../src/utils/tra
 const { AUDIO_FILTERS } = require('../src/music/filters');
 const { resolveYtDlpBinary } = require('../src/music/ytdlp');
 const { parseSpotifyUrl } = require('../src/music/spotify');
+const { VoiceAuditTracker } = require('../src/utils/voiceAudit');
 
 after(() => {
   try {
@@ -302,5 +303,122 @@ describe('7. Startup & CLI Syntax Checks', () => {
     });
     assert.equal(res.status, 1);
     assert.match(res.stderr, /Missing DISCORD_TOKEN/);
+  });
+});
+
+describe('8. Voice Audit Log Executor Detection', () => {
+  it('detects fresh MemberMove, ignores self-switches, and detects incremented aged entries', async () => {
+    const tracker = new VoiceAuditTracker();
+    const modUser = { id: 'mod-1', tag: 'Mod#0001' };
+    const guildCache = tracker.getGuildMap(tracker.moveCounts, 'g-voice');
+
+    // 1. Fresh MemberMove entry to vc-2
+    const fresh = tracker.matchCountedEntry(
+      guildCache,
+      [
+        {
+          id: 'entry-1',
+          executor: modUser,
+          executorId: 'mod-1',
+          createdTimestamp: 100_000,
+          extra: { channel: { id: 'vc-2' }, count: 1 },
+        },
+      ],
+      { expectedChannelId: 'vc-2', targetUserId: 'user-1', now: 102_000 }
+    );
+    assert.equal(fresh?.id, 'mod-1');
+
+    // 2. Subsequent self-switch to vc-2 with unchanged count returns null
+    const selfSwitch = tracker.matchCountedEntry(
+      guildCache,
+      [
+        {
+          id: 'entry-1',
+          executor: modUser,
+          executorId: 'mod-1',
+          createdTimestamp: 100_000,
+          extra: { channel: { id: 'vc-2' }, count: 1 },
+        },
+      ],
+      { expectedChannelId: 'vc-2', targetUserId: 'user-1', now: 105_000 }
+    );
+    assert.equal(selfSwitch, null);
+
+    // 3. Wrong destination channel does not match
+    const wrongDest = tracker.matchCountedEntry(
+      guildCache,
+      [
+        {
+          id: 'entry-1',
+          executor: modUser,
+          executorId: 'mod-1',
+          createdTimestamp: 100_000,
+          extra: { channel: { id: 'vc-2' }, count: 2 },
+        },
+      ],
+      { expectedChannelId: 'vc-3', targetUserId: 'user-1', now: 400_000 }
+    );
+    assert.equal(wrongDest, null);
+
+    // 4. Aged entry (5 min old) that increments count 2 -> 3 matches executor
+    const agedIncrement = tracker.matchCountedEntry(
+      guildCache,
+      [
+        {
+          id: 'entry-1',
+          executor: modUser,
+          executorId: 'mod-1',
+          createdTimestamp: 100_000,
+          extra: { channel: { id: 'vc-2' }, count: 3 },
+        },
+      ],
+      { expectedChannelId: 'vc-2', targetUserId: 'user-1', now: 400_000 }
+    );
+    assert.equal(agedIncrement?.id, 'mod-1');
+  });
+
+  it('detects MemberDisconnect and MemberUpdate voice mute/deafen executors via guild audit logs', async () => {
+    const tracker = new VoiceAuditTracker();
+    const modUser = { id: 'mod-2', tag: 'Admin#0002' };
+    const now = Date.now();
+
+    const makeGuild = (entries) => ({
+      id: 'g-voice-2',
+      members: { me: { permissions: { has: () => true } } },
+      fetchAuditLogs: async () => ({ entries: new Map(entries.map((e) => [e.id, e])) }),
+    });
+
+    const disconnectExec = await tracker.findDisconnectExecutor(
+      makeGuild([{ id: 'disc-1', executor: modUser, executorId: 'mod-2', createdTimestamp: now, extra: { count: 1 } }]),
+      'user-1',
+      { delayMs: 0 }
+    );
+    assert.equal(disconnectExec?.id, 'mod-2');
+
+    // Voluntary leave with same count returns null
+    const voluntaryLeave = await tracker.findDisconnectExecutor(
+      makeGuild([{ id: 'disc-1', executor: modUser, executorId: 'mod-2', createdTimestamp: now, extra: { count: 1 } }]),
+      'user-1',
+      { delayMs: 0 }
+    );
+    assert.equal(voluntaryLeave, null);
+
+    // Server mute via MemberUpdate
+    const muteExec = await tracker.findVoiceModExecutor(
+      makeGuild([
+        {
+          id: 'upd-1',
+          targetId: 'user-1',
+          executor: modUser,
+          executorId: 'mod-2',
+          createdTimestamp: now,
+          changes: [{ key: 'mute', old: false, new: true }],
+        },
+      ]),
+      'user-1',
+      'mute',
+      { delayMs: 0 }
+    );
+    assert.equal(muteExec?.id, 'mod-2');
   });
 });
