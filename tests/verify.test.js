@@ -46,6 +46,7 @@ describe('1. Runtime & Voice Dependencies', () => {
     const report = generateDependencyReport();
     assert.match(report, /- opusscript: [0-9]/);
     assert.match(report, /- native crypto support for aes-256-gcm: yes/);
+    assert.match(report, /- @noble\/ciphers: [0-9]/);
     assert.match(report, /- @snazzah\/davey: [0-9]/);
     assert.match(report, /- version: .+/);
     assert.match(report, /- libopus: yes/);

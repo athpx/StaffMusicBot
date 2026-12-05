@@ -101,26 +101,56 @@ async function resolveQuery(input, requestedByUser) {
 
   // 3. YouTube / SoundCloud / yt-dlp supported URL
   if (isHttpUrl(query)) {
-    const info = await extractInfo(query);
-    if (info && Array.isArray(info.entries) && info.entries.length > 0) {
-      const tracks = info.entries
-        .filter((e) => e && (e.id || e.url || e.webpage_url))
-        .slice(0, 100)
-        .map((e) => normalizeYtDlpEntry(e, query));
-      if (tracks.length === 0) {
-        throw new Error('That playlist contains no playable tracks.');
+    try {
+      const info = await extractInfo(query);
+      if (info && Array.isArray(info.entries) && info.entries.length > 0) {
+        const tracks = info.entries
+          .filter((e) => e && (e.id || e.url || e.webpage_url))
+          .slice(0, 100)
+          .map((e) => normalizeYtDlpEntry(e, query));
+        if (tracks.length === 0) {
+          throw new Error('That playlist contains no playable tracks.');
+        }
+        return {
+          playlistTitle: info.title || 'Playlist',
+          tracks: attachRequester(tracks),
+        };
       }
-      return {
-        playlistTitle: info.title || 'Playlist',
-        tracks: attachRequester(tracks),
-      };
-    }
 
-    if (info && (info.title || info.url || info.webpage_url)) {
-      return {
-        playlistTitle: null,
-        tracks: attachRequester([normalizeYtDlpEntry(info, query)]),
-      };
+      if (info && (info.title || info.url || info.webpage_url)) {
+        return {
+          playlistTitle: null,
+          tracks: attachRequester([normalizeYtDlpEntry(info, query)]),
+        };
+      }
+    } catch (err) {
+      // Fallback for single YouTube video URLs when YouTube blocks yt-dlp metadata extraction on host IP
+      if (/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)/i.test(query)) {
+        try {
+          const oembed = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(query)}&format=json`);
+          if (oembed.ok) {
+            const meta = await oembed.json();
+            return {
+              playlistTitle: null,
+              tracks: attachRequester([
+                {
+                  title: meta.title || 'YouTube Track',
+                  author: meta.author_name || 'YouTube',
+                  durationSec: 0,
+                  url: query,
+                  streamPageUrl: query,
+                  thumbnail: meta.thumbnail_url || null,
+                  source: 'youtube',
+                  isDirectMedia: false,
+                },
+              ]),
+            };
+          }
+        } catch {
+          // Fall through to original error
+        }
+      }
+      throw err;
     }
 
     throw new Error('Could not extract media from that URL.');

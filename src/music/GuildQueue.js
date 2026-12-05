@@ -13,11 +13,12 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   StringSelectMenuBuilder,
 } = require('discord.js');
 const config = require('../config');
 const { AUDIO_FILTERS, getFilter } = require('./filters');
-const { extractDirectMedia, spawnYtDlpStream } = require('./ytdlp');
+const { extractDirectMedia, extractSoundCloudFallback, spawnYtDlpStream } = require('./ytdlp');
 const { resolveFfmpegBinary } = require('./ffmpeg');
 const { searchYouTube } = require('./resolver');
 const { musicEmbed, errorEmbed, buildProgressBar, truncate } = require('../utils/embeds');
@@ -44,6 +45,7 @@ class GuildQueue {
     });
     this.currentResource = null;
     this.activeChildren = [];
+    this.lastStreamError = null;
     this.isReplacingStream = false;
     this.isDestroyed = false;
 
@@ -59,9 +61,34 @@ class GuildQueue {
   }
 
   bindPlayerEvents() {
+    this.player.on(AudioPlayerStatus.Playing, () => {
+      if (this.current) {
+        console.log(`[music:${this.guildId}] Playing: ${this.current.title}`);
+      }
+    });
+
     this.player.on(AudioPlayerStatus.Idle, async () => {
       if (this.isDestroyed || this.isReplacingStream) return;
+      const playedMs = this.currentResource?.playbackDuration ?? null;
+      const failedTrack = this.current;
       this.cleanupActiveProcesses();
+
+      if (failedTrack && playedMs === 0) {
+        console.warn(
+          `[music:${this.guildId}] Stream ended with 0ms played for "${failedTrack.title}": ${this.lastStreamError || 'unknown error'}`
+        );
+        await this.textChannel
+          .send({
+            embeds: [
+              errorEmbed(
+                'Audio Stream Empty',
+                `Could not stream **${failedTrack.title}** (${this.lastStreamError ? this.lastStreamError.slice(-180) : 'Source produced no audio'}).`
+              ),
+            ],
+          })
+          .catch(() => {});
+      }
+
       await this.handleTrackEnd();
     });
 
@@ -98,6 +125,10 @@ class GuildQueue {
       selfDeaf: true,
     });
 
+    this.connection.on('error', (err) => {
+      console.error(`[voice:${this.guildId}] Connection error:`, err.message);
+    });
+
     this.connection.on('stateChange', async (_, newState) => {
       if (newState.status === VoiceConnectionStatus.Disconnected) {
         try {
@@ -115,6 +146,11 @@ class GuildQueue {
 
     await entersState(this.connection, VoiceConnectionStatus.Ready, 20_000);
     this.connection.subscribe(this.player);
+
+    if (this.voiceChannel.type === ChannelType.GuildStageVoice) {
+      await this.voiceChannel.guild.members.me?.voice?.setSuppressed(false).catch(() => {});
+    }
+
     return this.connection;
   }
 
@@ -186,24 +222,48 @@ class GuildQueue {
     await this.resolveSpotifyTrackIfNeeded(track);
     const filter = getFilter(this.filterKey);
     const ffmpegArgs = [];
+    this.lastStreamError = null;
 
     if (track.isDirectMedia) {
-      ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+      ffmpegArgs.push('-reconnect', '1', '-reconnect_delay_max', '5');
+      if (!track.streamPageUrl.includes('.m3u8')) {
+        ffmpegArgs.push('-reconnect_streamed', '1');
+      }
       if (seekSec > 0) ffmpegArgs.push('-ss', String(seekSec));
       ffmpegArgs.push('-i', track.streamPageUrl);
     } else {
       let direct = null;
+      let primaryErr = null;
       try {
         direct = await extractDirectMedia(track.streamPageUrl);
         if (!track.durationSec && direct.durationSec) {
           track.durationSec = direct.durationSec;
         }
-      } catch {
+      } catch (err) {
+        primaryErr = err;
         direct = null;
+        console.warn(`[music:${this.guildId}] Primary stream extraction failed for "${track.title}": ${err.message}`);
+      }
+
+      if ((!direct || !direct.mediaUrl) && (track.source === 'youtube' || track.source === 'spotify')) {
+        try {
+          const fallbackQuery = `${track.author && track.author !== 'YouTube' ? track.author : ''} ${track.title}`.trim();
+          const sc = await extractSoundCloudFallback(fallbackQuery, track.durationSec || 0);
+          if (sc && sc.mediaUrl) {
+            direct = sc;
+            if (!track.durationSec && sc.durationSec) track.durationSec = sc.durationSec;
+            console.log(`[music:${this.guildId}] Using SoundCloud fallback stream: ${sc.title}`);
+          }
+        } catch (scErr) {
+          console.warn(`[music:${this.guildId}] SoundCloud fallback failed:`, scErr.message);
+        }
       }
 
       if (direct && direct.mediaUrl) {
-        ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+        ffmpegArgs.push('-reconnect', '1', '-reconnect_delay_max', '5');
+        if (direct.protocol !== 'm3u8_native' && !direct.mediaUrl.includes('.m3u8')) {
+          ffmpegArgs.push('-reconnect_streamed', '1');
+        }
         if (direct.httpHeaders && typeof direct.httpHeaders === 'object') {
           const headerLines = Object.entries(direct.httpHeaders)
             .map(([k, v]) => `${k}: ${v}`)
@@ -215,8 +275,14 @@ class GuildQueue {
         if (seekSec > 0) ffmpegArgs.push('-ss', String(seekSec));
         ffmpegArgs.push('-i', direct.mediaUrl);
       } else {
+        if (primaryErr && track.source === 'youtube') {
+          throw new Error('YouTube blocked stream extraction on this host IP and no SoundCloud fallback matched.');
+        }
         // Fallback: pipe yt-dlp output directly into ffmpeg
         const ytdlpProc = spawnYtDlpStream(track.streamPageUrl);
+        ytdlpProc.stderr.on('data', (chunk) => {
+          this.lastStreamError = `${this.lastStreamError || ''}${chunk.toString()}`.slice(-400);
+        });
         this.activeChildren.push(ytdlpProc);
         ffmpegArgs.push('-i', 'pipe:0');
         if (seekSec > 0) ffmpegArgs.push('-ss', String(seekSec));
@@ -229,6 +295,9 @@ class GuildQueue {
         });
         ffmpegProc.stdin.on('error', () => {});
         ffmpegProc.stdout.on('error', () => {});
+        ffmpegProc.stderr.on('data', (chunk) => {
+          this.lastStreamError = `${this.lastStreamError || ''}${chunk.toString()}`.slice(-400);
+        });
         ffmpegProc.stderr.on('error', () => {});
         ytdlpProc.stdout.pipe(ffmpegProc.stdin);
         this.activeChildren.push(ffmpegProc);
@@ -250,6 +319,9 @@ class GuildQueue {
       windowsHide: true,
     });
     ffmpegProc.stdout.on('error', () => {});
+    ffmpegProc.stderr.on('data', (chunk) => {
+      this.lastStreamError = `${this.lastStreamError || ''}${chunk.toString()}`.slice(-400);
+    });
     ffmpegProc.stderr.on('error', () => {});
     this.activeChildren.push(ffmpegProc);
 
